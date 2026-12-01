@@ -11,6 +11,7 @@
   --comments: #a371f7;
   --merged: #58a6ff;
   --danger: #f85149;
+  --diff-add: #3fb950;
   --card-hover: #1c2128;
   --card-hover-border: #48525e;
   --count-bg: rgba(255, 255, 255, 0.08);
@@ -27,6 +28,7 @@
     --text: #1f2328;
     --muted: #656d76;
     --accent: #0969da;
+    --diff-add: #1a7f37;
     --card-hover: #eef1f4;
     --card-hover-border: #afb8c1;
     --count-bg: rgba(31, 35, 40, 0.08);
@@ -595,4 +597,63 @@ h1 {
   .ci-progress-label {
     color: #0969da;
   }
+}
+
+.diff-add {
+  color: var(--diff-add);
+  font-weight: 600;
+}
+
+.diff-del {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.follow {
+  display: flex;
+  gap: 6px;
+  padding: 8px 14px 0;
+}
+
+.follow[hidden] {
+  display: none;
+}
+
+.follow input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.follow button {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.badge.following {
+  color: #a5d6ff;
+  background: rgba(31, 111, 235, 0.2);
+}
+
+@media (prefers-color-scheme: light) {
+  .badge.following {
+    color: #0550ae;
+    background: #ddf4ff;
+  }
+}
+
+.card.watched {
+  border-left: 3px solid var(--accent);
 }

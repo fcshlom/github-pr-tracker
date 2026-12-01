@@ -465,9 +465,43 @@ test("a watched pull from another author stays on the list", async () => {
   const watched = dashboard.open.find((pull) => pull.number === 9);
   assert.equal(watched.repo, "other/lib");
   assert.equal(watched.author, "bob");
+  assert.equal(watched.watched, true);
+  assert.equal(dashboard.open.find((pull) => pull.number !== 9)?.watched ?? false, false);
   assert.equal(watched.changedFiles, 2);
   assert.equal(watched.additions, 4);
   assert.equal(watched.deletions, 1);
+});
+
+test("a merged watched pull leaves the open list", async () => {
+  installFetch(({ href }) => {
+    const url = new URL(href);
+    if (url.pathname.endsWith("/pulls")) {
+      const query = url.searchParams.get("q") || "";
+      if (url.pathname.includes("/other/lib/") && query.includes("is:pr 9") && !query.includes("review:")) {
+        return {
+          html: embedded([pullNode({
+            repo: "other/lib",
+            number: 9,
+            title: "Theirs",
+            updatedAt: hoursAgo(1),
+            mergedAt: hoursAgo(1),
+            author: "bob",
+            state: "REPO_PULL_REQUEST_STATE_MERGED",
+          })]),
+        };
+      }
+      return { html: embedded([]) };
+    }
+    return href.includes("/page_data/") ? { status: 404, json: {} } : { html: META };
+  });
+
+  const dashboard = await fetchPrDashboard({
+    username: "ada",
+    repos: ["acme/web"],
+    watchedPulls: ["other/lib#9"],
+  });
+  assert.equal(dashboard.open.some((pull) => pull.number === 9), false);
+  assert.equal(dashboard.merged.some((pull) => pull.number === 9), true);
 });
 
 test("settings and github errors fail before inventing pulls", async () => {

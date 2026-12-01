@@ -1,4 +1,4 @@
-import { getSettings, getCache, saveCache, getAlertSnapshot, saveAlertSnapshot, getAutopilotIds, setAutopilotId, getAutopilotAttempts, saveAutopilotAttempts } from "./lib/storage.js";
+import { getSettings, getCache, saveCache, getAlertSnapshot, saveAlertSnapshot, getAutopilotIds, setAutopilotId, getAutopilotAttempts, saveAutopilotAttempts, removeWatchedPulls } from "./lib/storage.js";
 import { fetchPrDashboard, performPrAction } from "./lib/github.js";
 import { alertMessage, alertTitle, diffPrAlerts } from "./lib/notify.js";
 import { shouldAutopilotMerge, shouldAutopilotUpdate } from "./lib/autopilot.js";
@@ -159,6 +159,11 @@ async function refreshDashboardNow(force) {
   try {
     const data = await fetchPrDashboard(settings);
     rateLimitedUntil = 0;
+    const mergedIds = new Set(data.merged.map((pull) => pull.id.toLowerCase()));
+    const mergedWatched = settings.watchedPulls.filter((id) => mergedIds.has(id.toLowerCase()));
+    if (mergedWatched.length) {
+      await removeWatchedPulls(mergedWatched);
+    }
     await saveCache(data);
     await updateBadgeFromCache(data);
     await publishAlerts(data.open);

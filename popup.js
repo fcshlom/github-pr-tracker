@@ -1,5 +1,11 @@
-import { REFRESH_DEFAULT_SEC, getSettings, normalizeRefreshSeconds } from "./lib/storage.js";
-import { isReadyToMerge } from "./lib/autopilot.js";
+import {
+  REFRESH_DEFAULT_SEC,
+  addWatchedPull,
+  getSettings,
+  normalizeRefreshSeconds,
+  removeWatchedPulls,
+} from "./lib/storage.js";
+import { isMergeable } from "./lib/autopilot.js";
 import { escapeAttr, escapeHtml, filterOpen, filterRepos, githubCommentUrl, repoNames } from "./lib/view.js";
 
 const listEl = document.getElementById("list");
@@ -62,6 +68,31 @@ paintChips();
 refreshBtn.addEventListener("click", () => load({ force: true }));
 settingsBtn.addEventListener("click", () => chrome.runtime.openOptionsPage());
 
+const followBtn = document.getElementById("followBtn");
+const followForm = document.getElementById("followForm");
+const followInput = document.getElementById("followInput");
+
+followBtn.addEventListener("click", () => {
+  followForm.hidden = !followForm.hidden;
+  followBtn.setAttribute("aria-expanded", String(!followForm.hidden));
+  if (!followForm.hidden) {
+    followInput.focus();
+  }
+});
+
+followForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const added = await addWatchedPull(followInput.value);
+  if (!added) {
+    showStatus("Paste a GitHub pull request link or owner/repo#123.", true);
+    return;
+  }
+  followInput.value = "";
+  followForm.hidden = true;
+  followBtn.setAttribute("aria-expanded", "false");
+  load({ force: true });
+});
+
 listEl.addEventListener("change", (event) => {
   const box = event.target.closest("input[data-autopilot]");
   if (!box) {
@@ -84,6 +115,10 @@ listEl.addEventListener("click", (event) => {
   }
   const item = (state.data.open || []).find((pull) => pull.id === button.dataset.id);
   if (!item) {
+    return;
+  }
+  if (button.dataset.action === "unfollow") {
+    removeWatchedPulls([item.id]).then(() => load({ force: true }));
     return;
   }
   runAction(item, button.dataset.action);
@@ -332,6 +367,9 @@ function renderCard(item, isMerged) {
   if (item.draft) {
     badges.push(`<span class="badge draft">Draft</span>`);
   }
+  if (!isMerged && item.watched) {
+    badges.push(`<span class="badge following">Following</span>`);
+  }
   if (!isMerged && item.unresolvedKnown) {
     if (item.unresolvedCount === 0 && item.hasComments) {
       badges.push(`<span class="badge resolved">Comments resolved</span>`);
@@ -389,11 +427,16 @@ function renderCard(item, isMerged) {
       }>Mark ready</button>`
     );
   }
-  if (!isMerged && isReadyToMerge(item)) {
+  if (!isMerged && isMergeable(item)) {
     actions.push(
       `<button type="button" data-action="merge" data-id="${escapeAttr(item.id)}" ${
         state.pendingId === item.id ? "disabled" : ""
       }>Merge</button>`
+    );
+  }
+  if (!isMerged && item.watched) {
+    actions.push(
+      `<button type="button" data-action="unfollow" data-id="${escapeAttr(item.id)}">Stop following</button>`
     );
   }
   if (!isMerged && item.mergeKnown && (item.autoMerge ? item.canDisableAutoMerge !== false : item.canEnableAutoMerge !== false)) {
@@ -406,7 +449,7 @@ function renderCard(item, isMerged) {
   }
 
   return `
-    <article class="card${alerts.length ? " problem" : ""}">
+    <article class="card${alerts.length ? " problem" : ""}${!isMerged && item.watched ? " watched" : ""}">
       ${alerts.length || unresolvedBadge ? `<div class="alert-row">${alerts.join("")}${unresolvedBadge}</div>` : ""}
       <h2 class="card-title"><a class="card-link" href="${escapeAttr(item.htmlUrl)}" target="_blank" rel="noreferrer">#${escapeHtml(String(item.number))} ${escapeHtml(item.title)}</a></h2>
       <div class="meta">${renderMeta(item, summaryBits)}</div>
@@ -424,7 +467,9 @@ function renderMeta(item, summaryBits) {
   }
   if (Number.isFinite(item.changedFiles)) {
     const files = item.changedFiles === 1 ? "1 file" : `${item.changedFiles} files`;
-    parts.push(`${files} · +${Number(item.additions || 0)} −${Number(item.deletions || 0)}`);
+    parts.push(
+      `${files} · <span class="diff-add">+${Number(item.additions || 0)}</span> <span class="diff-del">−${Number(item.deletions || 0)}</span>`
+    );
   }
   parts.push(escapeHtml(formatRelative(item.updatedAt)));
   if (summaryBits.length) {

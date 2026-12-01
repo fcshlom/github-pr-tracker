@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { resetChrome, seedLocal } from "./chrome-fake.js";
 import {
+  addWatchedPull,
   getAutopilotIds,
   getCache,
   getSettings,
   normalizeRefreshSeconds,
   normalizeRepos,
   normalizeWatchedPulls,
+  removeWatchedPulls,
   saveCache,
   saveSettings,
   setAutopilotId,
@@ -44,6 +46,17 @@ test("saving settings trims the username and deletes a stored token", async () =
   assert.equal(normalizeRefreshSeconds(5), 20);
   assert.equal(normalizeRefreshSeconds(999), 300);
   assert.equal((await chrome.storage.local.get({})).token, undefined);
+});
+
+test("followed pull requests are added from a link and removed by id", async () => {
+  assert.equal(await addWatchedPull("not a pull"), "");
+  assert.equal(await addWatchedPull("https://github.com/acme/web/pull/12"), "acme/web#12");
+  await addWatchedPull("acme/api#4");
+  await addWatchedPull("acme/web#12");
+  await saveSettings({ username: "ada", repos: "acme/web" });
+  assert.deepEqual((await getSettings()).watchedPulls, ["acme/web#12", "acme/api#4"]);
+  await removeWatchedPulls(["ACME/web#12"]);
+  assert.deepEqual((await getSettings()).watchedPulls, ["acme/api#4"]);
 });
 
 test("cache and autopilot ids round-trip through local storage", async () => {

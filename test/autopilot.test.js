@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isReadyToMerge, shouldAutopilotMerge, shouldAutopilotUpdate } from "../lib/autopilot.js";
+import { isMergeable, isReadyToMerge, shouldAutopilotMerge, shouldAutopilotUpdate } from "../lib/autopilot.js";
 
 const ready = {
   approved: true,
@@ -40,6 +40,14 @@ test("merges an approved pull that is not behind and can merge", () => {
   const options = { enabled: true, now, lastAttemptAt: 0 };
   assert.equal(isReadyToMerge(mergeable), true);
   assert.equal(isReadyToMerge({ ...mergeable, approved: false }), false);
+  assert.equal(isMergeable({ ...mergeable, approved: false, autoMerge: false }), false);
+  assert.equal(isMergeable({ ...mergeable, approved: false, changesRequested: true }), false);
+  assert.equal(isMergeable({ ...mergeable, closed: true }), false);
+  assert.equal(isMergeable({ ...mergeable, canMerge: false }), false);
+  assert.equal(isMergeable({ ...mergeable, ciRunning: true }), false);
+  assert.equal(isMergeable({ ...mergeable, ciFailed: true }), false);
+  assert.equal(isMergeable({ ...mergeable, unresolvedCount: 2 }), false);
+  assert.equal(shouldAutopilotMerge({ ...mergeable, approved: false }, { enabled: true, now: 140_000, lastAttemptAt: 0 }), false);
   assert.equal(shouldAutopilotMerge(mergeable, options), true);
   assert.equal(shouldAutopilotMerge(mergeable, { ...options, enabled: false }), false);
   assert.equal(shouldAutopilotMerge({ ...mergeable, approved: false }, options), false);
