@@ -5,6 +5,7 @@ import {
   parsePullsPage,
   performPrAction,
   summarizeChecks,
+  summarizeDiffstat,
   summarizeMergeBox,
   summarizeThreads,
 } from "../lib/github.js";
@@ -23,7 +24,7 @@ function installFetch(handler) {
     const href = String(url);
     const method = init.method || "GET";
     const body = init.body ? JSON.parse(init.body) : null;
-    calls.push({ href, method, body });
+    calls.push({ href, method, body, contentType: init.headers?.["Content-Type"] || "" });
     const result = handler({ href, method, body }) || { status: 500, json: { message: "unhandled" } };
     const status = result.status ?? 200;
     return {
@@ -37,8 +38,8 @@ function installFetch(handler) {
   return calls;
 }
 
-function embedded(pulls, totalPages = 1) {
-  const json = JSON.stringify({ results: pulls, totalPages });
+function embedded(pulls, totalPages = 1, extra = {}) {
+  const json = JSON.stringify({ results: pulls, totalPages, ...extra });
   return `${META}<script type="application/json" data-target="react-app.embeddedData">${json}</script>`;
 }
 
@@ -54,7 +55,8 @@ function pullNode(partial) {
     commentCount: partial.commentCount ?? 0,
     displayState: partial.displayState || "OPEN",
     isDraft: Boolean(partial.isDraft),
-    author: { displayLogin: "ada" },
+    author: { displayLogin: partial.author || "ada" },
+    state: partial.state || "",
     headSha: partial.headSha || "",
     category: partial.category || "",
     statusCheckRollup: partial.checkState ? { state: partial.checkState } : null,
@@ -179,12 +181,12 @@ test("unresolved threads keep the first visible comment and drop resolved ones",
 
 test("merge box reports behind, conflicts, auto-merge, and the allowed update method", () => {
   const behind = summarizeMergeBox({
-    other: { mergeStateStatus: "CLEAN" },
+    other: { mergeStateStatus: "CLEAN", headRefOid: "b".repeat(40) },
     chosen: {
       mergeStateStatus: "BEHIND",
       autoMergeRequest: { enabled: true, mergeMethod: "REBASE" },
       headRefOid: SHA,
-      viewerUpdateMethods: [{ name: "REBASE" }, "MERGE"],
+      viewerUpdateMethods: [{ name: "REBASE", isDefault: true }, "MERGE"],
       viewerCanDisableAutoMerge: false,
     },
   });
@@ -192,7 +194,7 @@ test("merge box reports behind, conflicts, auto-merge, and the allowed update me
   assert.equal(behind.hasConflicts, false);
   assert.equal(behind.autoMerge, true);
   assert.equal(behind.headSha, SHA);
-  assert.equal(behind.updateMethod, "MERGE");
+  assert.equal(behind.updateMethod, "REBASE");
   assert.equal(behind.mergeMethod, "REBASE");
   assert.equal(behind.canDisableAutoMerge, false);
 
@@ -220,6 +222,22 @@ test("merge box reports behind, conflicts, auto-merge, and the allowed update me
       }],
     },
   }).directMergeMethod, "SQUASH");
+  const queued = summarizeMergeBox({
+    mergeStateStatus: "UNKNOWN",
+    autoMergeRequest: null,
+    isInMergeQueue: true,
+    mergeQueueEntry: { position: 1, state: "AWAITING_CHECKS" },
+    headRefOid: SHA,
+    viewerMergeActions: [{
+      name: "DIRECT_MERGE",
+      mergeMethods: [{ name: "SQUASH", allowableStatus: "ALLOWED" }],
+    }],
+  });
+  assert.equal(queued.inMergeQueue, true);
+  assert.equal(queued.queuePosition, 1);
+  assert.equal(queued.queueState, "AWAITING_CHECKS");
+  assert.equal(queued.canMerge, false);
+  assert.equal(summarizeMergeBox({ mergeStateStatus: "CLEAN", mergeQueueEntry: null }).inMergeQueue, false);
   assert.equal(summarizeMergeBox({ mergeStateStatus: "UNMERGEABLE" }).hasConflicts, true);
   assert.equal(summarizeMergeBox({ headRefOid: SHA }).mergeKnown, false);
   assert.equal(summarizeMergeBox({}), null);
@@ -251,7 +269,7 @@ test("fetchPrDashboard classifies review, CI, merge state, threads, and the 48 h
           pullNode({ repo: "acme/web", number: 4, title: "Approved", updatedAt: recent, commentCount: 2, category: "CI_FAILING", headSha: SHA }),
           pullNode({ repo: "acme/web", number: 4, title: "Approved", updatedAt: recent, commentCount: 2, category: "CI_FAILING", headSha: SHA }),
           pullNode({ repo: "acme/web", number: 5, title: "Changes", updatedAt: older, category: "CI_RUNNING" }),
-        ]),
+        ], 1, { defaultBranch: "main" }),
       };
     }
     if (href.includes("/page_data/merge_box")) {
@@ -262,10 +280,11 @@ test("fetchPrDashboard classifies review, CI, merge state, threads, and the 48 h
             autoMergeRequest: { enabled: true, mergeMethod: "SQUASH" },
             headRefOid: SHA,
             viewerUpdateMethods: ["MERGE"],
+            baseRefName: "main",
           },
         };
       }
-      return { json: { mergeStateStatus: "DIRTY", autoMergeRequest: null, headRefOid: "b".repeat(40) } };
+      return { json: { mergeStateStatus: "DIRTY", autoMergeRequest: null, headRefOid: "b".repeat(40), baseRefName: "release" } };
     }
     if (href.includes("/page_data/status_checks")) {
       if (href.includes("/pull/4/")) {
@@ -310,7 +329,11 @@ test("fetchPrDashboard classifies review, CI, merge state, threads, and the 48 h
   assert.equal(approved.ciFailed, false);
   assert.equal(approved.needsUpdate, true);
   assert.equal(approved.autoMerge, true);
+  assert.equal(approved.canMerge, false);
   assert.equal(approved.headSha, SHA);
+  assert.equal(approved.otherBase, false);
+  assert.equal(changes.baseRef, "release");
+  assert.equal(changes.otherBase, true);
   assert.equal(approved.hasComments, true);
   assert.equal(approved.unresolvedComments[0].author, "ada");
   assert.equal(approved.unresolvedComments[0].text, "please rename this");
@@ -417,6 +440,86 @@ test("every configured repository is included", async () => {
   assert.deepEqual(dashboard.open.map((pull) => pull.repo).sort(), ["acme/api", "acme/web"]);
 });
 
+test("diff stats come from the files tab counter", () => {
+  const html = `<span id="files_tab_counter" title="2">2</span><span id="diffstat"><span class="color-fg-success">+1,024</span><span class="color-fg-danger">−8</span></span>`;
+  assert.deepEqual(summarizeDiffstat(html), { changedFiles: 2, additions: 1024, deletions: 8 });
+  assert.equal(summarizeDiffstat("<html></html>"), null);
+});
+
+test("a watched pull from another author stays on the list", async () => {
+  installFetch(({ href }) => {
+    const url = new URL(href);
+    if (url.pathname.endsWith("/pulls")) {
+      const query = url.searchParams.get("q") || "";
+      if (url.pathname.includes("/other/lib/") && query.includes("is:pr 9") && !query.includes("review:")) {
+        return {
+          html: embedded([pullNode({
+            repo: "other/lib",
+            number: 9,
+            title: "Theirs",
+            updatedAt: hoursAgo(1),
+            author: "bob",
+            state: "OPEN",
+          })]),
+        };
+      }
+      return { html: embedded([]) };
+    }
+    if (href.includes("/pull/9/partials/tabs")) {
+      return {
+        html: `${META}<span id="files_tab_counter" title="2">2</span><span id="diffstat"><span class="color-fg-success">+4</span><span class="color-fg-danger">−1</span></span>`,
+      };
+    }
+    return href.includes("/page_data/") ? { status: 404, json: {} } : { html: META };
+  });
+
+  const dashboard = await fetchPrDashboard({
+    username: "ada",
+    repos: ["acme/web"],
+    watchedPulls: ["https://github.com/other/lib/pull/9"],
+  });
+  const watched = dashboard.open.find((pull) => pull.number === 9);
+  assert.equal(watched.repo, "other/lib");
+  assert.equal(watched.author, "bob");
+  assert.equal(watched.watched, true);
+  assert.equal(dashboard.open.find((pull) => pull.number !== 9)?.watched ?? false, false);
+  assert.equal(watched.changedFiles, 2);
+  assert.equal(watched.additions, 4);
+  assert.equal(watched.deletions, 1);
+});
+
+test("a merged watched pull leaves the open list", async () => {
+  installFetch(({ href }) => {
+    const url = new URL(href);
+    if (url.pathname.endsWith("/pulls")) {
+      const query = url.searchParams.get("q") || "";
+      if (url.pathname.includes("/other/lib/") && query.includes("is:pr 9") && !query.includes("review:")) {
+        return {
+          html: embedded([pullNode({
+            repo: "other/lib",
+            number: 9,
+            title: "Theirs",
+            updatedAt: hoursAgo(1),
+            mergedAt: hoursAgo(1),
+            author: "bob",
+            state: "REPO_PULL_REQUEST_STATE_MERGED",
+          })]),
+        };
+      }
+      return { html: embedded([]) };
+    }
+    return href.includes("/page_data/") ? { status: 404, json: {} } : { html: META };
+  });
+
+  const dashboard = await fetchPrDashboard({
+    username: "ada",
+    repos: ["acme/web"],
+    watchedPulls: ["other/lib#9"],
+  });
+  assert.equal(dashboard.open.some((pull) => pull.number === 9), false);
+  assert.equal(dashboard.merged.some((pull) => pull.number === 9), true);
+});
+
 test("settings and github errors fail before inventing pulls", async () => {
   let calls = 0;
   globalThis.fetch = async () => {
@@ -452,7 +555,7 @@ test("update-branch posts the live head and surfaces an orchestration error", as
         json: {
           mergeStateStatus: "BEHIND",
           headRefOid: SHA,
-          viewerUpdateMethods: [{ name: "REBASE" }],
+          viewerUpdateMethods: [{ name: "REBASE", isDefault: true }],
           autoMergeRequest: { enabled: true, mergeMethod: "SQUASH" },
         },
       };
@@ -467,6 +570,23 @@ test("update-branch posts the live head and surfaces an orchestration error", as
   const post = calls.find((call) => call.method === "POST");
   assert.equal(post.body.updateMethod, "REBASE");
   assert.equal(post.body.expectedHeadOid, SHA);
+});
+
+test("mark-ready posts json content type and no body", async () => {
+  const calls = installFetch(({ href, method }) => {
+    if (href.includes("/page_data/mark_ready_for_review") && method === "POST") {
+      return { json: {} };
+    }
+    if (href.includes("/page_data/merge_box")) {
+      return { json: { mergeStateStatus: "CLEAN", headRefOid: SHA } };
+    }
+    return { html: META };
+  });
+  const state = await performPrAction({ action: "mark-ready", repo: "acme/web", number: 4 });
+  const post = calls.find((call) => call.method === "POST");
+  assert.equal(post.body, null);
+  assert.equal(post.contentType, "application/json");
+  assert.equal(state.draft, false);
 });
 
 test("update-branch refuses to run without a commit sha", async () => {

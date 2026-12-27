@@ -1,4 +1,11 @@
-import { REFRESH_DEFAULT_SEC, getSettings, normalizeRefreshSeconds } from "./lib/storage.js";
+import {
+  REFRESH_DEFAULT_SEC,
+  addWatchedPull,
+  getSettings,
+  normalizeRefreshSeconds,
+  removeWatchedPulls,
+} from "./lib/storage.js";
+import { isMergeable } from "./lib/autopilot.js";
 import { escapeAttr, escapeHtml, filterOpen, filterRepos, githubCommentUrl, repoNames } from "./lib/view.js";
 
 const listEl = document.getElementById("list");
@@ -28,6 +35,7 @@ document.querySelectorAll(".tab").forEach((tabBtn) => {
     tabBtn.classList.add("active");
     openFiltersEl.hidden = state.tab !== "open";
     render();
+    saveView();
   });
 });
 
@@ -52,12 +60,38 @@ document.querySelectorAll(".chip").forEach((chipBtn) => {
     }
     paintChips();
     render();
+    saveView();
   });
 });
 paintChips();
 
 refreshBtn.addEventListener("click", () => load({ force: true }));
 settingsBtn.addEventListener("click", () => chrome.runtime.openOptionsPage());
+
+const followBtn = document.getElementById("followBtn");
+const followForm = document.getElementById("followForm");
+const followInput = document.getElementById("followInput");
+
+followBtn.addEventListener("click", () => {
+  followForm.hidden = !followForm.hidden;
+  followBtn.setAttribute("aria-expanded", String(!followForm.hidden));
+  if (!followForm.hidden) {
+    followInput.focus();
+  }
+});
+
+followForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const added = await addWatchedPull(followInput.value);
+  if (!added) {
+    showStatus("Paste a GitHub pull request link or owner/repo#123.", true);
+    return;
+  }
+  followInput.value = "";
+  followForm.hidden = true;
+  followBtn.setAttribute("aria-expanded", "false");
+  load({ force: true });
+});
 
 listEl.addEventListener("change", (event) => {
   const box = event.target.closest("input[data-autopilot]");
@@ -81,6 +115,10 @@ listEl.addEventListener("click", (event) => {
   }
   const item = (state.data.open || []).find((pull) => pull.id === button.dataset.id);
   if (!item) {
+    return;
+  }
+  if (button.dataset.action === "unfollow") {
+    removeWatchedPulls([item.id]).then(() => load({ force: true }));
     return;
   }
   runAction(item, button.dataset.action);
@@ -141,6 +179,7 @@ repoFilterMenu.addEventListener("change", (event) => {
     state.hiddenRepos.add(box.dataset.repo);
   }
   render();
+  saveView();
 });
 
 document.addEventListener("click", () => {
@@ -159,14 +198,14 @@ document.addEventListener("keydown", (event) => {
   render();
 });
 
-load({ force: false });
+restoreView().finally(() => load({ force: false }));
 let refreshTimer = 0;
 
 function startRefreshTimer(refreshSeconds) {
   window.clearInterval(refreshTimer);
   refreshTimer = window.setInterval(() => {
     if (!refreshBtn.disabled) {
-      load({ force: true });
+      load({ force: false });
     }
   }, refreshSeconds * 1000);
 }
@@ -184,8 +223,7 @@ async function load({ force }) {
   setBusy(true);
   hideStatus();
   try {
-    const messageType = force ? "REFRESH_PRS" : "GET_CACHED_PRS";
-    const response = await sendMessage({ type: messageType, force });
+    const response = await sendMessage({ type: "REFRESH_PRS", force });
     if (!response?.ok) {
       throw new Error(response?.error || "Failed to load pull requests.");
     }
@@ -206,8 +244,9 @@ async function load({ force }) {
 function render() {
   hideUnresolvedPop();
   const repos = repoNames([...(state.data.open || []), ...(state.data.merged || [])]);
-  if (repos.length < 2) {
+  if (repos.length < 2 && state.hiddenRepos.size) {
     state.hiddenRepos.clear();
+    saveView();
   }
   const open = filterRepos(Array.isArray(state.data.open) ? state.data.open : [], state.hiddenRepos);
   const merged = filterRepos(Array.isArray(state.data.merged) ? state.data.merged : [], state.hiddenRepos);
@@ -217,6 +256,7 @@ function render() {
     ? `Updated ${formatRelative(state.cacheUpdatedAt)}`
     : "Not loaded yet";
   updateRepoFilter(repos);
+  paintChips();
 
   const items = state.tab === "merged" ? merged : filterOpen(open, state.filters);
   const unfiltered = state.tab === "merged"
@@ -228,6 +268,38 @@ function render() {
   }
 
   listEl.innerHTML = items.map((item) => renderCard(item, state.tab === "merged")).join("");
+}
+
+function saveView() {
+  chrome.storage.session.set({
+    viewState: {
+      filters: state.filters,
+      hiddenRepos: [...state.hiddenRepos],
+      tab: state.tab,
+    },
+  }).catch(() => {});
+}
+
+async function restoreView() {
+  const stored = await chrome.storage.session.get({ viewState: null });
+  const view = stored.viewState;
+  if (!view || typeof view !== "object") {
+    return;
+  }
+  if (view.filters && typeof view.filters === "object") {
+    state.filters = view.filters;
+  }
+  if (Array.isArray(view.hiddenRepos)) {
+    state.hiddenRepos = new Set(view.hiddenRepos.filter((repo) => typeof repo === "string"));
+  }
+  if (view.tab === "open" || view.tab === "merged") {
+    state.tab = view.tab;
+    document.querySelectorAll(".tab").forEach((tabBtn) => {
+      tabBtn.classList.toggle("active", tabBtn.dataset.tab === state.tab);
+    });
+    openFiltersEl.hidden = state.tab !== "open";
+  }
+  paintChips();
 }
 
 function updateRepoFilter(repos) {
@@ -283,6 +355,8 @@ function renderCard(item, isMerged) {
   const badges = [];
   if (isMerged) {
     badges.push(`<span class="badge merged">Merged</span>`);
+  } else if (item.closed) {
+    badges.push(`<span class="badge closed">Closed</span>`);
   } else if (item.category === "approved") {
     badges.push(`<span class="badge approved">Approved</span>`);
   } else if (item.changesRequested) {
@@ -293,6 +367,9 @@ function renderCard(item, isMerged) {
   if (item.draft) {
     badges.push(`<span class="badge draft">Draft</span>`);
   }
+  if (!isMerged && item.watched) {
+    badges.push(`<span class="badge following">Following</span>`);
+  }
   if (!isMerged && item.unresolvedKnown) {
     if (item.unresolvedCount === 0 && item.hasComments) {
       badges.push(`<span class="badge resolved">Comments resolved</span>`);
@@ -302,10 +379,17 @@ function renderCard(item, isMerged) {
       `<span class="badge comments">Comments · ${escapeHtml(String(item.commentCount || 0))}</span>`
     );
   }
-  if (!isMerged && item.needsUpdate) {
+  if (!isMerged && item.inMergeQueue) {
+    const position = Number(item.queuePosition || 0) > 0 ? ` · #${escapeHtml(String(item.queuePosition))}` : "";
+    badges.push(`<span class="badge queued">Queued${position}</span>`);
+  }
+  if (!isMerged && item.needsUpdate && !item.inMergeQueue) {
     badges.push(`<span class="badge behind">Branch behind</span>`);
   }
-  if (!isMerged && item.autoMerge) {
+  if (!isMerged && item.otherBase && item.baseRef) {
+    badges.push(`<span class="badge base">Base · ${escapeHtml(item.baseRef)}</span>`);
+  }
+  if (!isMerged && item.autoMerge && !item.inMergeQueue) {
     badges.push(
       `<span class="badge automerge">Auto-merge · ${escapeHtml(String(item.mergeMethod || "on").toLowerCase())}</span>`
     );
@@ -327,13 +411,13 @@ function renderCard(item, isMerged) {
   }
 
   const actions = [];
-  if (!isMerged) {
+  if (!isMerged && !item.inMergeQueue) {
     const checked = state.autopilotIds[item.id] ? "checked" : "";
     actions.push(
-      `<label class="autopilot" title="When this pull request is approved, auto-merge is on, and the branch is behind, update the branch until it merges."><input type="checkbox" data-autopilot="${escapeAttr(item.id)}" ${checked}> Autopilot</label>`
+      `<label class="autopilot" title="When this pull request is approved and the branch is not behind, merge it. If it is behind and auto-merge is on, update the branch first."><input type="checkbox" data-autopilot="${escapeAttr(item.id)}" ${checked}> Autopilot</label>`
     );
   }
-  if (!isMerged && item.needsUpdate && item.headSha && !item.hasConflicts) {
+  if (!isMerged && item.needsUpdate && item.headSha && !item.hasConflicts && !item.inMergeQueue) {
     actions.push(
       `<button type="button" data-action="update-branch" data-id="${escapeAttr(item.id)}" ${
         state.pendingId === item.id ? "disabled" : ""
@@ -347,14 +431,19 @@ function renderCard(item, isMerged) {
       }>Mark ready</button>`
     );
   }
-  if (!isMerged && !item.draft && item.canMerge) {
+  if (!isMerged && isMergeable(item)) {
     actions.push(
       `<button type="button" data-action="merge" data-id="${escapeAttr(item.id)}" ${
         state.pendingId === item.id ? "disabled" : ""
       }>Merge</button>`
     );
   }
-  if (!isMerged && item.mergeKnown && (item.autoMerge ? item.canDisableAutoMerge !== false : item.canEnableAutoMerge !== false)) {
+  if (!isMerged && item.watched) {
+    actions.push(
+      `<button type="button" data-action="unfollow" data-id="${escapeAttr(item.id)}">Stop following</button>`
+    );
+  }
+  if (!isMerged && !item.inMergeQueue && item.mergeKnown && (item.autoMerge ? item.canDisableAutoMerge !== false : item.canEnableAutoMerge !== false)) {
     const label = item.autoMerge ? "Turn off auto-merge" : "Turn on auto-merge";
     actions.push(
       `<button type="button" data-action="toggle-auto-merge" data-id="${escapeAttr(item.id)}" ${
@@ -364,20 +453,33 @@ function renderCard(item, isMerged) {
   }
 
   return `
-    <article class="card${alerts.length ? " problem" : ""}">
+    <article class="card${alerts.length ? " problem" : ""}${!isMerged && item.watched ? " watched" : ""}">
       ${alerts.length || unresolvedBadge ? `<div class="alert-row">${alerts.join("")}${unresolvedBadge}</div>` : ""}
       <h2 class="card-title"><a class="card-link" href="${escapeAttr(item.htmlUrl)}" target="_blank" rel="noreferrer">#${escapeHtml(String(item.number))} ${escapeHtml(item.title)}</a></h2>
-      <div class="meta">
-        <span>${escapeHtml(item.repo)}</span>
-        <span>·</span>
-        <span>${escapeHtml(formatRelative(item.updatedAt))}</span>
-        ${summaryBits.length ? `<span>·</span><span>${escapeHtml(summaryBits.join(", "))}</span>` : ""}
-      </div>
+      <div class="meta">${renderMeta(item, summaryBits)}</div>
       <div class="meta" style="margin-top:8px">${badges.join("")}</div>
       ${isMerged ? "" : renderCiProgress(item)}
       ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
     </article>
   `;
+}
+
+function renderMeta(item, summaryBits) {
+  const parts = [escapeHtml(item.repo)];
+  if (item.author) {
+    parts.push(escapeHtml(item.author));
+  }
+  if (Number.isFinite(item.changedFiles)) {
+    const files = item.changedFiles === 1 ? "1 file" : `${item.changedFiles} files`;
+    parts.push(
+      `${files} · <span class="diff-add">+${Number(item.additions || 0)}</span> <span class="diff-del">−${Number(item.deletions || 0)}</span>`
+    );
+  }
+  parts.push(escapeHtml(formatRelative(item.updatedAt)));
+  if (summaryBits.length) {
+    parts.push(escapeHtml(summaryBits.join(", ")));
+  }
+  return parts.map((part) => `<span>${part}</span>`).join(`<span>·</span>`);
 }
 
 function renderCiProgress(item) {
