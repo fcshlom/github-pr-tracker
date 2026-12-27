@@ -222,6 +222,22 @@ test("merge box reports behind, conflicts, auto-merge, and the allowed update me
       }],
     },
   }).directMergeMethod, "SQUASH");
+  const queued = summarizeMergeBox({
+    mergeStateStatus: "UNKNOWN",
+    autoMergeRequest: null,
+    isInMergeQueue: true,
+    mergeQueueEntry: { position: 1, state: "AWAITING_CHECKS" },
+    headRefOid: SHA,
+    viewerMergeActions: [{
+      name: "DIRECT_MERGE",
+      mergeMethods: [{ name: "SQUASH", allowableStatus: "ALLOWED" }],
+    }],
+  });
+  assert.equal(queued.inMergeQueue, true);
+  assert.equal(queued.queuePosition, 1);
+  assert.equal(queued.queueState, "AWAITING_CHECKS");
+  assert.equal(queued.canMerge, false);
+  assert.equal(summarizeMergeBox({ mergeStateStatus: "CLEAN", mergeQueueEntry: null }).inMergeQueue, false);
   assert.equal(summarizeMergeBox({ mergeStateStatus: "UNMERGEABLE" }).hasConflicts, true);
   assert.equal(summarizeMergeBox({ headRefOid: SHA }).mergeKnown, false);
   assert.equal(summarizeMergeBox({}), null);

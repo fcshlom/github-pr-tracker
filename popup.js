@@ -379,13 +379,17 @@ function renderCard(item, isMerged) {
       `<span class="badge comments">Comments · ${escapeHtml(String(item.commentCount || 0))}</span>`
     );
   }
-  if (!isMerged && item.needsUpdate) {
+  if (!isMerged && item.inMergeQueue) {
+    const position = Number(item.queuePosition || 0) > 0 ? ` · #${escapeHtml(String(item.queuePosition))}` : "";
+    badges.push(`<span class="badge queued">Queued${position}</span>`);
+  }
+  if (!isMerged && item.needsUpdate && !item.inMergeQueue) {
     badges.push(`<span class="badge behind">Branch behind</span>`);
   }
   if (!isMerged && item.otherBase && item.baseRef) {
     badges.push(`<span class="badge base">Base · ${escapeHtml(item.baseRef)}</span>`);
   }
-  if (!isMerged && item.autoMerge) {
+  if (!isMerged && item.autoMerge && !item.inMergeQueue) {
     badges.push(
       `<span class="badge automerge">Auto-merge · ${escapeHtml(String(item.mergeMethod || "on").toLowerCase())}</span>`
     );
@@ -407,13 +411,13 @@ function renderCard(item, isMerged) {
   }
 
   const actions = [];
-  if (!isMerged) {
+  if (!isMerged && !item.inMergeQueue) {
     const checked = state.autopilotIds[item.id] ? "checked" : "";
     actions.push(
       `<label class="autopilot" title="When this pull request is approved and the branch is not behind, merge it. If it is behind and auto-merge is on, update the branch first."><input type="checkbox" data-autopilot="${escapeAttr(item.id)}" ${checked}> Autopilot</label>`
     );
   }
-  if (!isMerged && item.needsUpdate && item.headSha && !item.hasConflicts) {
+  if (!isMerged && item.needsUpdate && item.headSha && !item.hasConflicts && !item.inMergeQueue) {
     actions.push(
       `<button type="button" data-action="update-branch" data-id="${escapeAttr(item.id)}" ${
         state.pendingId === item.id ? "disabled" : ""
@@ -439,7 +443,7 @@ function renderCard(item, isMerged) {
       `<button type="button" data-action="unfollow" data-id="${escapeAttr(item.id)}">Stop following</button>`
     );
   }
-  if (!isMerged && item.mergeKnown && (item.autoMerge ? item.canDisableAutoMerge !== false : item.canEnableAutoMerge !== false)) {
+  if (!isMerged && !item.inMergeQueue && item.mergeKnown && (item.autoMerge ? item.canDisableAutoMerge !== false : item.canEnableAutoMerge !== false)) {
     const label = item.autoMerge ? "Turn off auto-merge" : "Turn on auto-merge";
     actions.push(
       `<button type="button" data-action="toggle-auto-merge" data-id="${escapeAttr(item.id)}" ${

@@ -430,6 +430,11 @@ h1 {
   line-height: 1.35;
 }
 
+.badge.queued {
+  color: #ffffff;
+  background: #8957e5;
+}
+
 .badge.resolved {
   color: #aff5b4;
   background: rgba(63, 185, 80, 0.16);
